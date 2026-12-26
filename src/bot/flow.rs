@@ -159,7 +159,16 @@ impl Bot {
     /// Store a core and start its session; a core whose session can't
     /// start is not kept.
     fn create_core(&self, name: String, key: String, host: String, port: u16) -> Result<CoreEntry, String> {
-        let entry = CoreEntry { id: new_id(), name, key, sealed_key: String::new(), host, port, currency: String::new() };
+        let entry = CoreEntry {
+            id: new_id(),
+            name,
+            key,
+            sealed_key: String::new(),
+            host,
+            port,
+            currency: String::new(),
+            coin_m: false,
+        };
         self.store.add(entry.clone())?;
         if let Err(e) = self.cores.connect(&entry) {
             self.store.remove(&entry.id)?;

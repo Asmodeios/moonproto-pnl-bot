@@ -85,6 +85,8 @@ Send `/start` to open the menu.
 Commands: `/menu`, `/hour`, `/today`, `/month`, `/cores`, `/settings`, `/cancel`.
 
 The numbers count only closed trades, by the time they closed. Open positions are not counted.
+On Binance COIN-M, a core reports its trades in coins. The bot shows them in dollars: the profit at the
+close price of the trade, and the volume at its buy price.
 Reports use the clock of the core. If your cores do not use UTC time, set `REPORT_UTC_OFFSET_MINUTES`.
 
 ## Install on a VPS

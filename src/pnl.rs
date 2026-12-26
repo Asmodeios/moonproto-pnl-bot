@@ -13,8 +13,8 @@ use rusqlite::types::FromSql;
 use rusqlite::Connection;
 
 use crate::replica::{
-    close_ms_sql, quote_ident, report_columns, COL_CLOSE_DATE, COL_CLOSE_DATE_MS, COL_COIN, COL_DELETED,
-    COL_EMULATOR, COL_PROFIT, COL_SPENT, REPORT_TABLE,
+    close_ms_sql, quote_ident, report_columns, COL_BUY_PRICE, COL_CLOSE_DATE, COL_CLOSE_DATE_MS, COL_COIN, COL_DELETED,
+    COL_EMULATOR, COL_PROFIT, COL_SELL_PRICE, COL_SPENT, REPORT_TABLE,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -107,8 +107,8 @@ const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
 
 /// `None` while the replica holds no report table yet (never synced).
-pub fn tally(path: &Path, from: i64, to: i64) -> Result<Option<CoreTally>, String> {
-    Ok(sums::<i64>(path, from, to, GroupBy::Nothing)?.map(|groups| {
+pub fn tally(path: &Path, coin_m: bool, from: i64, to: i64) -> Result<Option<CoreTally>, String> {
+    Ok(sums::<i64>(path, coin_m, from, to, GroupBy::Nothing)?.map(|groups| {
         let mut out = CoreTally::default();
         for (_, emulator, t) in groups {
             out.merge(emulator, &t);
@@ -118,8 +118,8 @@ pub fn tally(path: &Path, from: i64, to: i64) -> Result<Option<CoreTally>, Strin
 }
 
 /// [`tally`] split by the report-clock day each trade closed on.
-pub fn daily(path: &Path, from: i64, to: i64) -> Result<Option<BTreeMap<NaiveDate, CoreTally>>, String> {
-    Ok(sums::<i64>(path, from, to, GroupBy::Day)?.map(|groups| {
+pub fn daily(path: &Path, coin_m: bool, from: i64, to: i64) -> Result<Option<BTreeMap<NaiveDate, CoreTally>>, String> {
+    Ok(sums::<i64>(path, coin_m, from, to, GroupBy::Day)?.map(|groups| {
         let mut out: BTreeMap<NaiveDate, CoreTally> = BTreeMap::new();
         for (day, emulator, t) in groups {
             let day = DateTime::from_timestamp_millis(day * DAY_MS).unwrap_or_default().date_naive();
@@ -130,8 +130,8 @@ pub fn daily(path: &Path, from: i64, to: i64) -> Result<Option<BTreeMap<NaiveDat
 }
 
 /// [`tally`] split by the coin traded; `?` for a trade without one.
-pub fn by_coin(path: &Path, from: i64, to: i64) -> Result<Option<BTreeMap<String, CoreTally>>, String> {
-    Ok(sums(path, from, to, GroupBy::Coin)?.map(|groups| {
+pub fn by_coin(path: &Path, coin_m: bool, from: i64, to: i64) -> Result<Option<BTreeMap<String, CoreTally>>, String> {
+    Ok(sums(path, coin_m, from, to, GroupBy::Coin)?.map(|groups| {
         let mut out: BTreeMap<String, CoreTally> = BTreeMap::new();
         for (coin, emulator, t) in groups {
             out.entry(coin).or_default().merge(emulator, &t);
@@ -152,7 +152,13 @@ enum GroupBy {
 type Group<K> = (K, bool, Tally);
 
 /// The closed trades in `[from, to)` summed per emulator flag and `group`.
-fn sums<K: FromSql>(path: &Path, from: i64, to: i64, group: GroupBy) -> Result<Option<Vec<Group<K>>>, String> {
+fn sums<K: FromSql>(
+    path: &Path,
+    coin_m: bool,
+    from: i64,
+    to: i64,
+    group: GroupBy,
+) -> Result<Option<Vec<Group<K>>>, String> {
     if !path.exists() {
         return Ok(None);
     }
@@ -178,7 +184,13 @@ fn sums<K: FromSql>(path: &Path, from: i64, to: i64, group: GroupBy) -> Result<O
     }
     // The ms column where the core has it; rows older than it are NULL there.
     let close = close_ms_sql(cols.contains(COL_CLOSE_DATE_MS), true).unwrap_or_default();
-    let profit = col(COL_PROFIT, "0");
+    let mut profit = col(COL_PROFIT, "0");
+    let mut spent = col(COL_SPENT, "0");
+    if coin_m {
+        let (buy, sell) = (col(COL_BUY_PRICE, "0"), col(COL_SELL_PRICE, "0"));
+        profit = format!("({profit} * CASE WHEN {buy} <= 0 THEN 1 WHEN {sell} > 0 THEN {sell} ELSE {buy} END)");
+        spent = format!("({spent} * CASE WHEN {buy} > 0 THEN {buy} ELSE 1 END)");
+    }
     let key = match group {
         GroupBy::Nothing => "0".to_string(),
         GroupBy::Day => format!("CAST({close} AS INTEGER) / {DAY_MS}"),
@@ -191,7 +203,6 @@ fn sums<K: FromSql>(path: &Path, from: i64, to: i64, group: GroupBy) -> Result<O
          WHERE {deleted} = 0 AND {close_s} >= ?3 AND {close_s} < ?4 AND {close} >= ?1 AND {close} < ?2
          GROUP BY 1, 2",
         close_s = quote_ident(COL_CLOSE_DATE),
-        spent = col(COL_SPENT, "0"),
         emu = col(COL_EMULATOR, "0"),
         deleted = col(COL_DELETED, "0"),
     );
@@ -258,28 +269,53 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let t = tally(&path, 1_000_000, 3_000_000).unwrap().unwrap();
+        let t = tally(&path, false, 1_000_000, 3_000_000).unwrap().unwrap();
         assert_eq!((t.real.trades, t.real.wins), (2, 1));
         assert!((t.real.profit - 3.0).abs() < 1e-9);
         assert_eq!(t.emulator.trades, 1);
         // All three closes in range fall on 1970-01-01.
-        let d = daily(&path, 1_000_000, 3_000_000).unwrap().unwrap();
+        let d = daily(&path, false, 1_000_000, 3_000_000).unwrap().unwrap();
         assert_eq!(d.len(), 1);
         let day = d[&NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()];
         assert_eq!((day.real.trades, day.emulator.trades), (2, 1));
         // Two days: rows 1, 2, 5 and 6 on the first, row 7 on the second.
-        let d = daily(&path, 1, 2 * DAY).unwrap().unwrap();
+        let d = daily(&path, false, 1, 2 * DAY).unwrap().unwrap();
         assert_eq!(d.len(), 2);
         let second = d[&NaiveDate::from_ymd_opt(1970, 1, 2).unwrap()];
         assert_eq!((second.real.trades, second.real.wins), (1, 1));
         assert!((second.real.volume - 20.0).abs() < 1e-9);
-        let c = by_coin(&path, 1_000_000, 3_000_000).unwrap().unwrap();
+        let c = by_coin(&path, false, 1_000_000, 3_000_000).unwrap().unwrap();
         assert_eq!(c.len(), 2);
         assert_eq!((c["BTC"].real.trades, c["BTC"].emulator.trades), (1, 1));
         assert!((c["ETH"].real.profit + 2.0).abs() < 1e-9);
         // Row 6 has no coin.
-        let c = by_coin(&path, 1, 2 * DAY).unwrap().unwrap();
+        let c = by_coin(&path, false, 1, 2 * DAY).unwrap().unwrap();
         assert_eq!((c["BTC"].real.trades, c["?"].real.trades), (2, 1));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn coin_m_amounts_sum_in_dollars() {
+        let dir = std::env::temp_dir().join(format!("pnl-bot-coin-m-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.sqlite3");
+        let _ = std::fs::remove_file(&path);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE Orders (newRecID INTEGER PRIMARY KEY, CloseDate INTEGER, ProfitBTC REAL, SpentBTC REAL,
+               BuyPrice REAL, SellPrice REAL, Coin TEXT);
+             INSERT INTO Orders VALUES (1, 1000, 0.0078125, 2.5, 40000, 48000, 'BTC');
+             INSERT INTO Orders VALUES (2, 1000, -0.015625, 1.25, 40000, 0, 'ETH');
+             INSERT INTO Orders VALUES (3, 1000, 0.5, 1, NULL, NULL, 'SOL');",
+        )
+        .unwrap();
+        drop(conn);
+        let sums = |coin_m| {
+            let c = by_coin(&path, coin_m, 1, DAY).unwrap().unwrap();
+            ["BTC", "ETH", "SOL"].map(|coin| (c[coin].real.profit, c[coin].real.volume))
+        };
+        assert_eq!(sums(true), [(375.0, 100_000.0), (-625.0, 50_000.0), (0.5, 1.0)]);
+        assert_eq!(sums(false), [(0.0078125, 2.5), (-0.015625, 1.25), (0.5, 1.0)]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

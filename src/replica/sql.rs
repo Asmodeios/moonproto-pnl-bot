@@ -10,7 +10,8 @@ use rusqlite::types::{ToSqlOutput, ValueRef};
 use rusqlite::Connection;
 
 use super::{
-    ClosedTrade, COL_CLOSE_DATE, COL_CLOSE_DATE_MS, COL_COIN, COL_EMULATOR, COL_PROFIT, COL_SPENT, REPORT_TABLE,
+    ClosedTrade, COL_BUY_PRICE, COL_CLOSE_DATE, COL_CLOSE_DATE_MS, COL_COIN, COL_EMULATOR, COL_PROFIT, COL_SELL_PRICE,
+    COL_SPENT, REPORT_TABLE,
 };
 
 pub fn quote_ident(name: &str) -> String {
@@ -181,6 +182,8 @@ impl Table {
             coin: self.text(row, COL_COIN),
             profit: self.num(row, COL_PROFIT),
             spent: self.num(row, COL_SPENT),
+            buy_price: self.num(row, COL_BUY_PRICE),
+            sell_price: self.num(row, COL_SELL_PRICE),
             emulator: self.int(row, COL_EMULATOR) != 0,
             short: self.int(row, "IsShort") != 0,
             buy_ms,

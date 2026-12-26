@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use moonproto::{
-    parse_key_info, ClientConfig, ConnectConfig, Event, InitConfig, InitialStrategies, LifecycleEvent, MoonClient,
-    MoonClientEvent, MoonEventSink, RefreshConfig, TransportMode,
+    parse_key_info, ClientConfig, ConnectConfig, Event, ExchangeCode, InitConfig, InitialStrategies, LifecycleEvent,
+    MoonClient, MoonClientEvent, MoonEventSink, RefreshConfig, TransportMode,
 };
 
 use tokio::sync::mpsc::UnboundedSender;
@@ -218,6 +218,7 @@ impl Cores {
 
     fn on_event(&self, id: &str, generation: u64, event: MoonClientEvent) {
         let mut ready_currency = None;
+        let mut ready_coin_m = None;
         {
             let Ok(mut sessions) = self.sessions.lock() else {
                 return;
@@ -237,6 +238,10 @@ impl Cores {
                         s.was_ready = true;
                         let info = s.client.server_info();
                         s.exchange = info.as_ref().and_then(|i| i.exchange_name.clone()).filter(|n| !n.is_empty());
+                        ready_coin_m = info
+                            .as_ref()
+                            .and_then(|i| i.exchange_code)
+                            .map(|code| matches!(code, ExchangeCode::QBinance));
                         ready_currency = info.and_then(|i| i.base_currency_name).filter(|c| !c.is_empty());
                         log::info!("[core {id}] ready ({})", s.exchange.as_deref().unwrap_or("unknown exchange"));
                     }
@@ -254,6 +259,11 @@ impl Cores {
                     _ => {}
                 },
                 _ => {}
+            }
+        }
+        if let Some(coin_m) = ready_coin_m {
+            if let Err(e) = self.store.set_coin_m(id, coin_m) {
+                log::error!("[core {id}] {e}");
             }
         }
         if let Some(currency) = ready_currency {

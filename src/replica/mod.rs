@@ -32,16 +32,23 @@ pub const COL_CLOSE_DATE_MS: &str = "CloseDateMs";
 /// MoonBot's `Orders` fields the reports and the Live trades feed read.
 pub const COL_PROFIT: &str = "ProfitBTC";
 pub const COL_SPENT: &str = "SpentBTC";
+pub const COL_BUY_PRICE: &str = "BuyPrice";
+pub const COL_SELL_PRICE: &str = "SellPrice";
 pub const COL_EMULATOR: &str = "Emulator";
 pub const COL_COIN: &str = "Coin";
 
 /// A trade the core just closed, as its report row has it.
+#[derive(Clone)]
 pub struct ClosedTrade {
     pub core_id: String,
     pub coin: String,
-    /// In the core's base currency, whatever the `*BTC` names say.
+    /// In the core's base currency, whatever the `*BTC` names say; in the
+    /// contract's coin on a COIN-M core.
     pub profit: f64,
     pub spent: f64,
+    /// 0 when the row has none.
+    pub buy_price: f64,
+    pub sell_price: f64,
     pub emulator: bool,
     pub short: bool,
     /// Report-clock epoch ms; 0 when the row has none.

@@ -61,6 +61,7 @@ impl Bot {
 
 /// A closed trade as the Live trades feed sends it.
 fn trade_text(t: &ClosedTrade, core: &CoreEntry) -> String {
+    let profit = if core.coin_m { coin_m_profit(t) } else { t.profit };
     let unit = table::unit(&core.currency);
     let icon = if t.profit >= 0.0 { "🟢" } else { "🔴" };
     let coin = if t.coin.is_empty() { "?" } else { &t.coin };
@@ -71,7 +72,7 @@ fn trade_text(t: &ClosedTrade, core: &CoreEntry) -> String {
         "{icon} <b>{}</b> {side} · {}{emu}\n<b>{}{unit}</b>{pct}",
         escape(coin),
         escape(&core.name),
-        table::signed(t.profit),
+        table::signed(profit),
     );
     let mut last = Vec::new();
     if t.buy_ms > 0 && t.close_ms >= t.buy_ms {
@@ -93,6 +94,16 @@ fn trade_text(t: &ClosedTrade, core: &CoreEntry) -> String {
         text.push_str(&escape(&source));
     }
     text
+}
+
+fn coin_m_profit(t: &ClosedTrade) -> f64 {
+    if t.buy_price <= 0.0 {
+        t.profit
+    } else if t.sell_price > 0.0 {
+        t.profit * t.sell_price
+    } else {
+        t.profit * t.buy_price
+    }
 }
 
 /// `42s`, `3m 05s`, `2h 10m`, `1d 4h`.
@@ -124,12 +135,15 @@ mod tests {
             host: String::new(),
             port: 0,
             currency: "USDT".into(),
+            coin_m: false,
         };
         let trade = ClosedTrade {
             core_id: "c1".into(),
             coin: "FOLKS".into(),
             profit: -183.794,
             spent: 3961.018,
+            buy_price: 0.0,
+            sell_price: 0.0,
             emulator: false,
             short: false,
             buy_ms: 1_790_129_615_487,
@@ -158,6 +172,16 @@ mod tests {
         assert!(many.len() > 1);
         assert!(many.iter().all(|m| m.chars().count() <= MESSAGE_BUDGET && m.starts_with("🔴")));
         assert_eq!(many.iter().map(|m| m.matches("FOLKS").count()).sum::<usize>(), 120);
+
+        let coin_m = CoreEntry { coin_m: true, ..core };
+        let trade = |buy_price, sell_price| {
+            let trade = ClosedTrade { profit: 0.0078125, spent: 2.5, buy_price, sell_price, ..liquidated.clone() };
+            trade_text(&trade, &coin_m)
+        };
+        assert!(trade(40_000.0, 48_000.0).contains("<b>+375.00$</b> (+0.31%)"));
+        assert!(trade(40_000.0, 0.0).contains("<b>+312.50$</b> (+0.31%)"));
+        assert!(trade(0.0, 48_000.0).contains("<b>+0.01$</b> (+0.31%)"));
+
         assert_eq!(duration(185_000), "3m 05s");
         assert_eq!(duration(90_061_000), "1d 1h");
     }

@@ -32,6 +32,9 @@ pub struct CoreEntry {
     /// while the core is offline too.
     #[serde(default)]
     pub currency: String,
+    /// A Binance COIN-M core reports amounts in coins, though its `currency` says USDT.
+    #[serde(default, rename = "coinM")]
+    pub coin_m: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,17 +205,25 @@ impl Store {
 
     /// Saved only when it differs — the core reports it on every connect.
     pub fn set_currency(&self, id: &str, currency: &str) -> Result<(), String> {
-        let unchanged = self
-            .data
-            .lock()
-            .map(|d| d.cores.iter().any(|e| e.id == id && e.currency == currency))
-            .unwrap_or(true);
-        if unchanged {
+        self.edit_core(id, |e| e.currency != currency, |e| e.currency = currency.to_string())
+    }
+
+    pub fn set_coin_m(&self, id: &str, coin_m: bool) -> Result<(), String> {
+        self.edit_core(id, |e| e.coin_m != coin_m, |e| e.coin_m = coin_m)
+    }
+
+    fn edit_core(
+        &self,
+        id: &str,
+        differs: impl Fn(&CoreEntry) -> bool,
+        f: impl FnOnce(&mut CoreEntry),
+    ) -> Result<(), String> {
+        if !self.get(id).is_some_and(|e| differs(&e)) {
             return Ok(());
         }
         self.edit(|d| {
             if let Some(e) = d.cores.iter_mut().find(|e| e.id == id) {
-                e.currency = currency.to_string();
+                f(e);
             }
         })
     }
@@ -300,6 +311,7 @@ mod tests {
             host: String::new(),
             port: 0,
             currency: String::new(),
+            coin_m: false,
         };
 
         let store = Store::load(path.clone()).unwrap();

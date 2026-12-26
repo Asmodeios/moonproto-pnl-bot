@@ -40,7 +40,7 @@ impl Bot {
         let now = chrono::Utc::now().timestamp_millis();
         let bounds = pnl::bounds(period, now, self.offset_min);
         let cores = self.store.all();
-        let paths: Vec<_> = cores.iter().map(|c| self.cores.replica_path(&c.id)).collect();
+        let replicas: Vec<_> = cores.iter().map(|c| (self.cores.replica_path(&c.id), c.coin_m)).collect();
         let (from, to) = (bounds.from, bounds.to);
 
         let by = if views(period).any(|v| v == by) { by } else { default_view(period) };
@@ -74,15 +74,15 @@ impl Bot {
         let mut notes = Vec::new();
         let rows = match by {
             By::Core => {
-                let tallies = per_replica(paths, move |p| pnl::tally(p, from, to)).await;
+                let tallies = per_replica(replicas, move |p, coin_m| pnl::tally(p, coin_m, from, to)).await;
                 self.core_rows(&cores, tallies, show_emu, by_name, &mut notes)
             }
             By::Coin => {
-                let coins = per_replica(paths, move |p| pnl::by_coin(p, from, to)).await;
+                let coins = per_replica(replicas, move |p, coin_m| pnl::by_coin(p, coin_m, from, to)).await;
                 coin_rows(&cores, coins, show_emu, by_name, &mut notes)
             }
             By::Date => {
-                let dailies = per_replica(paths, move |p| pnl::daily(p, from, to)).await;
+                let dailies = per_replica(replicas, move |p, coin_m| pnl::daily(p, coin_m, from, to)).await;
                 date_rows(&cores, dailies, show_emu, &mut notes)
             }
         };
@@ -196,13 +196,14 @@ impl Bot {
     }
 }
 
-/// `read` on every replica at once, each on its own blocking thread;
-/// answers in `paths`' order.
+/// `read` on every replica at once, each on its own blocking thread, told
+/// whether its core is COIN-M; answers in `replicas`' order.
 async fn per_replica<T: Send + 'static>(
-    paths: Vec<PathBuf>,
-    read: impl Fn(&Path) -> Result<T, String> + Copy + Send + 'static,
+    replicas: Vec<(PathBuf, bool)>,
+    read: impl Fn(&Path, bool) -> Result<T, String> + Copy + Send + 'static,
 ) -> Vec<Result<T, String>> {
-    let tasks: Vec<_> = paths.into_iter().map(|p| tokio::task::spawn_blocking(move || read(&p))).collect();
+    let tasks: Vec<_> =
+        replicas.into_iter().map(|(p, coin_m)| tokio::task::spawn_blocking(move || read(&p, coin_m))).collect();
     let mut out = Vec::with_capacity(tasks.len());
     for task in tasks {
         out.push(task.await.map_err(|e| e.to_string()).and_then(|r| r));
@@ -526,6 +527,7 @@ mod tests {
             host: String::new(),
             port: 0,
             currency: "USDT".into(),
+            coin_m: false,
         };
         let real = |profit| CoreTally { real: Tally { trades: 1, wins: 1, profit, volume: 10.0 }, ..Default::default() };
         // Profits -15 to +14; C1 loses 100 more on core b.
@@ -564,6 +566,7 @@ mod tests {
             host: String::new(),
             port: 0,
             currency: currency.into(),
+            coin_m: false,
         };
         let real = |profit| CoreTally { real: Tally { trades: 1, wins: 1, profit, volume: 10.0 }, ..Default::default() };
         let day = NaiveDate::from_ymd_opt(2026, 9, 1).unwrap();
